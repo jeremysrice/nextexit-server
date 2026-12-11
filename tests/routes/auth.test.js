@@ -6,7 +6,7 @@ import jwt from 'jsonwebtoken';
 import app from '../../app.js';
 import { loadConfig } from '../../config/db.js';
 import User from '../../models/User.js';
-import Task from '../../models/Task.js';
+import Stop from '../../models/Stop.js';
 
 // Tests use their own database. Your real data is in "test" and is never touched.
 const TEST_DB_NAME = 'first-server-test';
@@ -112,29 +112,29 @@ describe('Auth API', () => {
     expect(res.body.token).toBeUndefined();
   });
 
-  it('GET /tasks with no Authorization header returns 401', async () => {
-    const res = await request(app).get('/tasks');
+  it('GET /stops with no Authorization header returns 401', async () => {
+    const res = await request(app).get('/stops');
 
     expect(res.status).toBe(401);
     expect(res.body.error).toBe('Authorization header is missing');
   });
 
-  it("DELETE /tasks/:id on another user's task returns 403 and keeps the task", async () => {
+  it("DELETE /stops/:id on another user's stop returns 403 and keeps the stop", async () => {
     const userA = await createUser('user-a@example.com');
     const userB = await createUser('user-b@example.com');
 
     const created = await request(app)
-      .post('/tasks')
+      .post('/stops')
       .set('Authorization', `Bearer ${tokenFor(userA)}`)
-      .send({ title: "User A's task" });
+      .send({ name: "User A's stop", type: 'gas', latitude: 41.25, longitude: -95.93 });
     expect(created.status).toBe(201);
 
     const res = await request(app)
-      .delete(`/tasks/${created.body._id}`)
+      .delete(`/stops/${created.body._id}`)
       .set('Authorization', `Bearer ${tokenFor(userB)}`);
 
     expect(res.status).toBe(403);
     expect(res.body.error).toBe('Not allowed');
-    expect(await Task.findById(created.body._id)).not.toBeNull();
+    expect(await Stop.findById(created.body._id)).not.toBeNull();
   });
 });
