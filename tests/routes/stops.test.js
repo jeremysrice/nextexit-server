@@ -115,7 +115,7 @@ describe('Stops API', () => {
   });
 
   it.each([
-    [{ type: 'fast food' }, "Type must be 'gas', 'fast_food', 'restaurant', or 'restroom'"],
+    [{ type: 'fast food' }, "Type must be 'gas', 'fast_food', 'restaurant', 'restroom', 'rest_area', or 'travel_center'"],
     [{ latitude: 91 }, 'Latitude must be between -90 and 90'],
     [{ longitude: -181 }, 'Longitude must be between -180 and 180'],
     [{ latitude: '41.25' }, 'Latitude must be a number'],
@@ -129,6 +129,15 @@ describe('Stops API', () => {
 
     expect(res.status).toBe(400);
     expect(res.body.error).toBe(error);
+  });
+
+  it('POST /stops saves a rest_area stop', async () => {
+    const user = await createUser();
+
+    const res = await postStop(tokenFor(user), { ...validStop, name: 'Mile 120 Rest Area', type: 'rest_area' });
+
+    expect(res.status).toBe(201);
+    expect(res.body.type).toBe('rest_area');
   });
 
   it('GET /stops lists only your stops, with no user details', async () => {

@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 
-export const STOP_TYPES = ['gas', 'fast_food', 'restaurant', 'restroom'];
+export const STOP_TYPES = ['gas', 'fast_food', 'restaurant', 'restroom', 'rest_area', 'travel_center'];
 
 const stopSchema = new mongoose.Schema(
   {
@@ -15,7 +15,7 @@ const stopSchema = new mongoose.Schema(
       required: [true, 'Type is required'],
       enum: {
         values: STOP_TYPES,
-        message: "Type must be 'gas', 'fast_food', 'restaurant', or 'restroom'",
+        message: "Type must be 'gas', 'fast_food', 'restaurant', 'restroom', 'rest_area', or 'travel_center'",
       },
     },
     address: {

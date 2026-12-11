@@ -5,7 +5,7 @@ import { requireAuth } from '../middleware/auth.js';
 const router = express.Router();
 
 const MAX_TEXT_LENGTH = 200;
-const TYPE_ERROR = "Type must be 'gas', 'fast_food', 'restaurant', or 'restroom'";
+const TYPE_ERROR = "Type must be 'gas', 'fast_food', 'restaurant', 'restroom', 'rest_area', or 'travel_center'";
 
 // Shared error response for the routes below
 function sendError(err, res) {
