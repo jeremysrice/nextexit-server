@@ -1,0 +1,8 @@
+# Dependencies (reinstalled with npm install)
+node_modules/
+
+# Secrets and environment variables
+.env
+
+# Uploaded files (stored locally for now)
+uploads/
