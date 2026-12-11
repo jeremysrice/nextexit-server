@@ -1,39 +1,8 @@
 import express from 'express';
-import multer from 'multer';
 import Task from '../models/Task.js';
 import { requireAuth } from '../middleware/auth.js';
-import { storeFile } from '../services/storage.js';
 
 const router = express.Router();
-
-// Multer: keep the upload in memory (req.file.buffer) so storeFile decides where it goes
-const IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
-  fileFilter(req, file, cb) {
-    if (!IMAGE_MIME_TYPES.includes(file.mimetype)) {
-      req.fileValidationError = 'Only JPEG, PNG, GIF or WebP images are allowed';
-      return cb(null, false);
-    }
-    cb(null, true);
-  },
-});
-
-// Runs upload.single('image') and turns Multer's errors into 400s instead of 500s
-function uploadImage(req, res, next) {
-  upload.single('image')(req, res, (err) => {
-    if (err instanceof multer.MulterError) {
-      const message =
-        err.code === 'LIMIT_FILE_SIZE' ? 'Image must be 5 MB or smaller'
-        : err.code === 'LIMIT_UNEXPECTED_FILE' ? 'Send one file in a field named "image"'
-        : 'Upload failed';
-      return res.status(400).json({ error: message });
-    }
-    if (err) return next(err);
-    next();
-  });
-}
 
 // Runs before PUT and DELETE: 404 if the task doesn't exist, 403 if it
 // belongs to someone else. Only then does the route's handler run.
@@ -205,37 +174,6 @@ router.delete('/:id', requireAuth, requireTaskOwner, async (req, res) => {
     }
     if (err.name === 'CastError') {
       return res.status(400).json({ error: 'Invalid ID format' });
-    }
-    console.error(err);
-    res.status(500).json({ error: 'Something went wrong' });
-  }
-});
-
-// Upload an image for a task: requireAuth → requireTaskOwner → multer → handler
-router.post('/:id/image', requireAuth, requireTaskOwner, uploadImage, async (req, res) => {
-  if (req.fileValidationError) {
-    return res.status(400).json({ error: req.fileValidationError });
-  }
-  if (!req.file) {
-    return res.status(400).json({ error: 'No file uploaded. Send an image in a field named "image".' });
-  }
-  try {
-    // Saves the FILE: writes the bytes to storage and returns its URL
-    const imageUrl = await storeFile(req.file.buffer, req.file.originalname);
-
-    // Saves the URL: stores it on the task in MongoDB
-    const task = await Task.findByIdAndUpdate(
-      req.params.id,
-      { imageUrl },
-      { returnDocument: 'after', runValidators: true }
-    );
-    if (!task) {
-      return res.status(404).json({ error: 'Task not found' });
-    }
-    res.json(task);
-  } catch (err) {
-    if (err.name === 'UnsupportedFileTypeError') {
-      return res.status(400).json({ error: 'File name must end in .jpg, .jpeg, .png, .gif or .webp' });
     }
     console.error(err);
     res.status(500).json({ error: 'Something went wrong' });
