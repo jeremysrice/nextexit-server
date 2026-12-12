@@ -1,8 +1,10 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import { rateLimit } from 'express-rate-limit';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
+import { sendResetEmail } from '../services/email.js';
 
 const router = express.Router();
 
@@ -17,9 +19,20 @@ const authLimiterOptions = {
 };
 const signupLimiter = rateLimit(authLimiterOptions);
 const loginLimiter = rateLimit(authLimiterOptions);
+const forgotPasswordLimiter = rateLimit(authLimiterOptions);
+const resetPasswordLimiter = rateLimit(authLimiterOptions);
 
 // Simple email shape check: something@something.something, no spaces
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const FORGOT_PASSWORD_MESSAGE = 'If that email has an account, a reset link is on its way.';
+const RESET_TOKEN_LIFETIME_MS = 60 * 60 * 1000; // 1 hour
+
+// Only the SHA-256 hash of a reset token is stored, so someone who reads
+// the database still can't use it to reset a password
+function hashResetToken(token) {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
 
 // Sign up a new user
 router.post('/signup', signupLimiter, async (req, res) => {
@@ -122,6 +135,70 @@ router.post('/login', loginLimiter, async (req, res) => {
         role: user.role,
       },
     });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong' });
+  }
+});
+
+// Start a password reset. Always answers the same way, so callers can't
+// tell which emails have accounts.
+router.post('/forgot-password', forgotPasswordLimiter, async (req, res) => {
+  const { email } = req.body ?? {};
+  if (typeof email !== 'string') {
+    return res.status(400).json({ error: 'Email is required' });
+  }
+  const normalizedEmail = email.trim().toLowerCase();
+
+  try {
+    const user = await User.findOne({ email: normalizedEmail });
+    if (user) {
+      // A new token replaces any older one, so only the latest link works
+      const token = crypto.randomBytes(32).toString('hex');
+      user.resetTokenHash = hashResetToken(token);
+      user.resetTokenExpires = new Date(Date.now() + RESET_TOKEN_LIFETIME_MS);
+      await user.save();
+
+      try {
+        await sendResetEmail(user.email, `${process.env.CLIENT_URL}/reset-password?token=${token}`);
+      } catch (err) {
+        // Logs the error only: never the link or the token
+        console.error(err);
+      }
+    }
+    res.status(200).json({ message: FORGOT_PASSWORD_MESSAGE });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong' });
+  }
+});
+
+// Finish a password reset with the token from the email link
+router.post('/reset-password', resetPasswordLimiter, async (req, res) => {
+  const { token, password } = req.body ?? {};
+  if (typeof token !== 'string' || typeof password !== 'string') {
+    return res.status(400).json({ error: 'Token and password are required' });
+  }
+  if (password.length < 8) {
+    return res.status(400).json({ error: 'Password must be at least 8 characters' });
+  }
+
+  try {
+    const user = await User.findOne({
+      resetTokenHash: hashResetToken(token),
+      resetTokenExpires: { $gt: new Date() },
+    });
+    if (!user) {
+      return res.status(400).json({ error: 'This reset link is invalid or has expired.' });
+    }
+
+    // The pre-save hook hashes the new password
+    user.password = password;
+    user.resetTokenHash = undefined;
+    user.resetTokenExpires = undefined;
+    await user.save();
+
+    res.status(200).json({ message: 'Password updated. Please log in.' });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Something went wrong' });
