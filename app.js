@@ -27,7 +27,10 @@ const PLACE_CATEGORIES = [
   ['catering.restaurant', 'restaurant'],
   ['amenity.toilet', 'restroom'],
 ];
-const NEARBY_RADIUS_METERS = 5000;
+// Search radius in miles, from ?miles=: a whole number from 1 to 10, 3 when missing
+const DEFAULT_MILES = 3;
+const MAX_MILES = 10;
+const METERS_PER_MILE = 1609.344;
 const NEARBY_LIMIT = 20;
 // Motorway exits, looked up on Overpass (OpenStreetMap) alongside the places to give each place its nearest exit number.
 // If the main server fails or times out, the fallback is tried once.
@@ -48,6 +51,22 @@ function parseCoordinate(value, limit) {
   if (typeof value !== 'string' || !COORDINATE_PATTERN.test(value.trim())) return null;
   const number = Number(value.trim());
   return Math.abs(number) <= limit ? number : null;
+}
+
+// Whole numbers only, like 3 or 10: no "3.5", "-1", "1e1", or blanks
+const MILES_PATTERN = /^\d+$/;
+
+// The miles to search, DEFAULT_MILES if the value is missing, or null if it isn't a whole number from 1 to MAX_MILES
+function parseMiles(value) {
+  if (value === undefined) return DEFAULT_MILES;
+  if (typeof value !== 'string' || !MILES_PATTERN.test(value.trim())) return null;
+  const miles = Number(value.trim());
+  return miles >= 1 && miles <= MAX_MILES ? miles : null;
+}
+
+// Miles as whole meters, for Geoapify and Overpass
+function milesToMeters(miles) {
+  return Math.round(miles * METERS_PER_MILE);
 }
 
 // The stop type for a place's Geoapify categories, or null if none match
@@ -90,12 +109,12 @@ function nearestExitNumber(place, exits) {
 }
 
 // One Overpass attempt. Returns the exits, or null on any failure. Never throws.
-// lat and lon are already validated numbers, so they're safe to put in the query.
+// lat, lon and radiusMeters are already validated numbers, so they're safe to put in the query.
 // label is 'main' or 'fallback', so logs never need the URL.
-async function fetchExitsFrom(url, label, lat, lon) {
+async function fetchExitsFrom(url, label, lat, lon, radiusMeters) {
   const query =
     `[out:json][timeout:${OVERPASS_TIMEOUT_MS / 1000}];` +
-    `node["highway"="motorway_junction"]["ref"](around:${NEARBY_RADIUS_METERS},${lat},${lon});` +
+    `node["highway"="motorway_junction"]["ref"](around:${radiusMeters},${lat},${lon});` +
     `out;`;
   try {
     const response = await fetch(url, {
@@ -124,16 +143,17 @@ async function fetchExitsFrom(url, label, lat, lon) {
   }
 }
 
-// Exits around a point: the main server, then the fallback once.
+// Exits within radiusMeters of a point: the main server, then the fallback once.
 // Never throws: returns null if both fail, so the caller knows not to cache.
-async function fetchExits(lat, lon) {
+async function fetchExits(lat, lon, radiusMeters) {
   return (
-    (await fetchExitsFrom(OVERPASS_URL, 'main', lat, lon)) ??
-    (await fetchExitsFrom(OVERPASS_FALLBACK_URL, 'fallback', lat, lon))
+    (await fetchExitsFrom(OVERPASS_URL, 'main', lat, lon, radiusMeters)) ??
+    (await fetchExitsFrom(OVERPASS_FALLBACK_URL, 'fallback', lat, lon, radiusMeters))
   );
 }
 
-// Exits by area: the key is the search point rounded to 2 decimals (about 1 km).
+// Exits by area: the key is the search point rounded to 2 decimals (about 1 km) plus the miles,
+// so different distances never share cached exits.
 // A Map keeps insertion order, so its first key is the oldest area.
 const exitCache = new Map(); // key -> { exits, expiresAt }
 // Lookups still running, by area, so one area never has two at once
@@ -159,13 +179,13 @@ function cacheExits(key, exits) {
   }
 }
 
-// Exits for /api/nearby, never waiting more than EXIT_WAIT_MS.
+// Exits within miles of a point for /api/nearby, never waiting more than EXIT_WAIT_MS.
 // Never throws: resolves [] if the exits aren't ready in time. A slow lookup keeps
 // running in the background and fills the cache for the next request.
-async function exitsFor(lat, lon) {
+async function exitsFor(lat, lon, miles) {
   const roundedLat = Math.round(lat * 100) / 100;
   const roundedLon = Math.round(lon * 100) / 100;
-  const key = `${roundedLat},${roundedLon}`;
+  const key = `${roundedLat},${roundedLon},${miles}`;
 
   const cached = cachedExits(key);
   if (cached !== null) return cached;
@@ -173,7 +193,7 @@ async function exitsFor(lat, lon) {
   let lookup = exitLookups.get(key);
   if (!lookup) {
     // Searched around the rounded point, so the cached exits fit every search in the area
-    lookup = fetchExits(roundedLat, roundedLon)
+    lookup = fetchExits(roundedLat, roundedLon, milesToMeters(miles))
       .then((exits) => {
         if (exits !== null) cacheExits(key, exits); // only successful results are cached
         return exits ?? [];
@@ -222,12 +242,16 @@ app.get('/api/time', (req, res) => {
   res.json({ now: new Date().toISOString() });
 });
 
-// Places near ?lat=&lon=, looked up server-side so the Geoapify key never reaches the browser
+// Places within ?miles= (default 3) of ?lat=&lon=, looked up server-side so the Geoapify key never reaches the browser
 app.get('/api/nearby', nearbyLimiter, async (req, res) => {
   const lat = parseCoordinate(req.query.lat, 90);
   const lon = parseCoordinate(req.query.lon, 180);
   if (lat === null || lon === null) {
     return res.status(400).json({ error: 'lat and lon must be numbers, e.g. /api/nearby?lat=41.25&lon=-95.93' });
+  }
+  const miles = parseMiles(req.query.miles);
+  if (miles === null) {
+    return res.status(400).json({ error: 'miles must be a whole number from 1 to 10' });
   }
 
   // Read here, not at the top of the file: .env is loaded after app.js is imported
@@ -240,14 +264,14 @@ app.get('/api/nearby', nearbyLimiter, async (req, res) => {
   // Geoapify wants longitude first
   const params = new URLSearchParams({
     categories: PLACE_CATEGORIES.map(([category]) => category).join(','),
-    filter: `circle:${lon},${lat},${NEARBY_RADIUS_METERS}`,
+    filter: `circle:${lon},${lat},${milesToMeters(miles)}`,
     bias: `proximity:${lon},${lat}`,
     limit: String(NEARBY_LIMIT),
     apiKey,
   });
 
   // From the cache, or Overpass for at most EXIT_WAIT_MS. Started now so it runs at the same time as the places call below.
-  const exitsPromise = exitsFor(lat, lon);
+  const exitsPromise = exitsFor(lat, lon, miles);
 
   try {
     // Never log this URL: it contains the API key
