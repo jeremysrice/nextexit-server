@@ -234,14 +234,6 @@ app.get('/health', (req, res) => {
   res.status(200).json({ status: 'ok' });
 });
 
-app.get('/api/hello', (req, res) => {
-  res.json({ message: 'hello' });
-});
-
-app.get('/api/time', (req, res) => {
-  res.json({ now: new Date().toISOString() });
-});
-
 // Places within ?miles= (default 3) of ?lat=&lon=, looked up server-side so the Geoapify key never reaches the browser
 app.get('/api/nearby', nearbyLimiter, async (req, res) => {
   const lat = parseCoordinate(req.query.lat, 90);
